@@ -1,0 +1,18 @@
+[package]
+name = "rfd"
+version = "0.17.2"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+xdg-portal = []
+gtk3 = []
+file-handle-inner = []
+tokio = []
+async-std = []
+pollster = []
+common-controls-v6 = []
+
+[dependencies]
+raw-window-handle = "0.6.2"

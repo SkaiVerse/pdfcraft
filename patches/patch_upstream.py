@@ -25,6 +25,10 @@ PATCHES: list[tuple[str, list[tuple[str, str]]]] = [
                 "[target.'cfg(target_os = \"macos\")'.dependencies]",
                 "[target.'cfg(not(target_os = \"ios\"))'.dependencies]\neframe = { workspace = true, features = [\"glow\"] }\n\n[target.'cfg(target_os = \"macos\")'.dependencies]",
             ),
+            (
+                'craft = { workspace = true, features = ["update", "platform-clipboard-system", "dialogs"] }\n# Control-channel tokens.\ngetrandom = "0.4"\n# Create ▸ Clipboard (images; already in the tree through egui-winit).\narboard = { version = "3.6", default-features = false, features = ["image-data"] }',
+                'craft = { workspace = true, features = ["update", "dialogs"] }\n# Control-channel tokens.\ngetrandom = "0.4"\n\n[target.\'cfg(not(any(target_arch = "wasm32", target_os = "ios")))\'.dependencies]\ncraft = { workspace = true, features = ["platform-clipboard-system"] }\narboard = { version = "3.6", default-features = false, features = ["image-data"] }',
+            ),
         ],
     ),
     (
@@ -121,7 +125,7 @@ def run(root: pathlib.Path, revert: bool, dry_run: bool) -> int:
             report.append(f"{rel}: FILE NOT FOUND")
             missing = True
             continue
-        text = path.read_text(encoding="utf-8")
+        text = path.read_bytes().decode("utf-8")
         for old, new in pairs:
             src, dst = (new, old) if revert else (old, new)
             count = text.count(src)
@@ -130,7 +134,7 @@ def run(root: pathlib.Path, revert: bool, dry_run: bool) -> int:
                 missing = True
             text = text.replace(src, dst)
         if not dry_run:
-            path.write_text(text, encoding="utf-8")
+            path.write_bytes(text.encode("utf-8"))
 
     if not dry_run:
         logs_dir = root / "logs"
