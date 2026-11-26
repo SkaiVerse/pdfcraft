@@ -1,0 +1,100 @@
+name: Build iOS IPA (Unsigned)
+
+on:
+  workflow_dispatch:
+
+env:
+  IPHONEOS_DEPLOYMENT_TARGET: "18.4"
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  MARKETING_VERSION: "0.22.0"
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bridge
+
+      - name: Apply temporary upstream iOS patches
+        run: |
+          mkdir -p logs
+          python3 patches/patch_upstream.py
+          cat logs/patch-result.txt
+
+      - name: Build Rust staticlib (aarch64-apple-ios)
+        run: |
+          set -eo pipefail
+          mkdir -p logs ios/rust-lib
+          cargo rustc --manifest-path bridge/Cargo.toml --release --target aarch64-apple-ios -- --print native-static-libs 2>&1 | tee logs/rust-build.log
+          LIB_PATH="bridge/target/aarch64-apple-ios/release/libpdfcraft_ios.a"
+          test -f "$LIB_PATH"
+          cp "$LIB_PATH" ios/rust-lib/
+          NATIVE=$(grep -o 'native-static-libs:.*' logs/rust-build.log | head -1 | sed 's/native-static-libs: //')
+          echo "NATIVE_LIBS=$NATIVE" >> "$GITHUB_ENV"
+
+      - name: Revert temporary upstream iOS patches
+        if: always()
+        run: python3 patches/patch_upstream.py --revert || true
+
+      - name: Generate AppIcon
+        run: swift ios/make_icon.swift
+
+      - name: Stamp version & build number
+        run: |
+          python3 - <<'PYEOF'
+          import os, pathlib
+          build = os.environ.get("GITHUB_RUN_NUMBER", "1")
+          p = pathlib.Path("ios/project.yml")
+          p.write_text(p.read_text().replace("__BUILD__", build))
+          pathlib.Path("logs/version.txt").write_text(f"PDFCraft {os.environ.get('MARKETING_VERSION', '0.22.0')} ({build})\n")
+          PYEOF
+
+      - name: Install XcodeGen & generate project
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          cd ios && xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          set -eo pipefail
+          cd ios
+          if ! xcrun metal -v >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcodebuild -project PDFCraft.xcodeproj -scheme PDFCraft \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            NATIVE_LIBS="$NATIVE_LIBS" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee ../logs/xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          set -eo pipefail
+          cd ios
+          rm -rf Payload ../PDFCraft.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/PDFCraft.app Payload/
+          zip -qr ../PDFCraft.ipa Payload
+
+      - name: Upload IPA and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFCraft-iOS-IPA
+          path: |
+            PDFCraft.ipa
+            logs/**

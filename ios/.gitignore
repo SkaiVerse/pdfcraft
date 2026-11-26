@@ -1,0 +1,7 @@
+build/
+rust-lib/
+Payload/
+PDFCraft.xcodeproj/
+App/Assets.xcassets/
+App/Info.plist
+*.ipa
