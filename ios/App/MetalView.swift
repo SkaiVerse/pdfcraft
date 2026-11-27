@@ -17,6 +17,7 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
     private var link: CADisplayLink?
     private var lastAppliedUiScale: Float = 0
     private var pointerInteraction: UIPointerInteraction?
+    private var indirectPointerActive = false
     private var currentCursorIcon: UInt32 = 0
     var wantsKeyboard = false
     private var softKeyboard = false
@@ -266,7 +267,9 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         let cursor = pdfcraft_ios_cursor_icon(h)
         if cursor != currentCursorIcon {
             currentCursorIcon = cursor
-            pointerInteraction?.invalidate()
+            if indirectPointerActive && !pencilNear && pencilTouch == nil {
+                pointerInteraction?.invalidate()
+            }
         }
         let wants = (flags & 2) != 0
         if wants != wantsKeyboard {
@@ -350,6 +353,7 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         addGestureRecognizer(hover)
 
         let pointer = UIPointerInteraction(delegate: self)
+        pointer.isEnabled = false
         addInteraction(pointer)
         pointerInteraction = pointer
 
@@ -398,6 +402,20 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         return (tx, ty)
     }
 
+    private func setIndirectPointerActive(_ active: Bool) {
+        if active {
+            let needsEnable = !indirectPointerActive || (pointerInteraction?.isEnabled == false)
+            indirectPointerActive = true
+            if needsEnable {
+                pointerInteraction?.isEnabled = true
+                pointerInteraction?.invalidate()
+            }
+        } else if indirectPointerActive || (pointerInteraction?.isEnabled == true) {
+            indirectPointerActive = false
+            pointerInteraction?.isEnabled = false
+        }
+    }
+
     @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
         guard let h = handle else { return }
         let p = gr.location(in: self)
@@ -408,12 +426,16 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
             if isPencil {
                 pencilHovering = true
                 pencilLastSeen = CACurrentMediaTime()
+                setIndirectPointerActive(false)
                 cancelPendingOrActiveFinger()
                 let (tx, ty) = tilt(altitude: Double(gr.altitudeAngle), azimuth: gr.azimuthUnitVector(in: self))
                 var roll: Float = 0
                 if #available(iOS 17.5, *) { roll = Float(gr.rollAngle * 180.0 / CGFloat.pi) }
                 pdfcraft_ios_pen_hover(h, Float(p.x), Float(p.y), tx, ty, roll)
             } else {
+                if !pencilNear {
+                    setIndirectPointerActive(true)
+                }
                 pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
             }
         case .ended, .cancelled:
@@ -468,6 +490,7 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         guard let h = handle, gr.state != .ended, gr.state != .cancelled, gr.state != .failed else { return }
         let loc = gr.location(in: self)
         if loc.x.isFinite, loc.y.isFinite, pointerButton == 0, !pencilNear {
+            setIndirectPointerActive(true)
             pdfcraft_ios_pointer_moved(h, Float(loc.x), Float(loc.y))
         }
         let delta = gr.translation(in: self)
@@ -663,10 +686,12 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
             let p = t.location(in: self)
             switch t.type {
             case .indirectPointer:
+                setIndirectPointerActive(true)
                 pointerButton = (event?.buttonMask.contains(.secondary) == true) ? 1 : 0
                 pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
                 pdfcraft_ios_pointer_button(h, Float(p.x), Float(p.y), pointerButton, 1, mods)
             case .pencil:
+                setIndirectPointerActive(false)
                 resetTwoFingerNav()
                 directTouches.removeAll()
                 cancelPendingOrActiveFinger()
@@ -709,6 +734,9 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
             let p = t.location(in: self)
             switch t.type {
             case .indirectPointer:
+                if !pencilNear {
+                    setIndirectPointerActive(true)
+                }
                 pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
             case .pencil:
                 guard t === pencilTouch else { continue }
@@ -1180,7 +1208,10 @@ extension MetalView: UIPointerInteractionDelegate {
         regionFor request: UIPointerRegionRequest,
         defaultRegion: UIPointerRegion
     ) -> UIPointerRegion? {
-        if let h = handle, pointerButton == 0, !pencilNear {
+        guard indirectPointerActive, !pencilNear, pencilTouch == nil else {
+            return nil
+        }
+        if let h = handle, pointerButton == 0 {
             let p = request.location
             pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
         }
@@ -1188,6 +1219,9 @@ extension MetalView: UIPointerInteractionDelegate {
     }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        guard indirectPointerActive, !pencilNear, pencilTouch == nil else {
+            return nil
+        }
         switch currentCursorIcon {
         case 0:
             // Default: keep the native iPadOS system pointer.

@@ -501,9 +501,7 @@ struct Gesture {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PenMode {
-    Pending,
-    CanvasStroke,
-    Pointer,
+    Pointer { can_scroll: bool },
     Scroll,
 }
 
@@ -511,6 +509,7 @@ enum PenMode {
 struct PenGesture {
     start: (f32, f32),
     last: (f32, f32),
+    since: Instant,
     mode: PenMode,
 }
 
@@ -1451,17 +1450,14 @@ pub unsafe extern "C" fn pdfcraft_ios_pen(handle: *mut c_void, phase: c_int, x: 
             match phase {
                 0 => {
                     h.pencil_down = true;
-                    let on_canvas = h.on_canvas(x, y);
-                    if on_canvas {
-                        h.pen_gesture = Some(PenGesture { start: (x, y), last: (x, y), mode: PenMode::CanvasStroke });
-                        h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Start, pos, force: force_opt });
-                        h.push(egui::Event::PointerMoved(pos));
-                        h.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
-                    } else {
-                        h.pen_gesture = Some(PenGesture { start: (x, y), last: (x, y), mode: PenMode::Pending });
-                        h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Start, pos, force: force_opt });
-                        h.push(egui::Event::PointerMoved(pos));
-                    }
+                    let can_scroll = !h.on_canvas(x, y)
+                        && egui::Popup::is_any_open(&h.ctx)
+                        && h.ctx.layer_id_at(pos).is_some_and(|l| l.order == egui::Order::Foreground)
+                        && !h.is_drag_handle_cursor();
+                    h.pen_gesture = Some(PenGesture { start: (x, y), last: (x, y), since: Instant::now(), mode: PenMode::Pointer { can_scroll } });
+                    h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Start, pos, force: force_opt });
+                    h.push(egui::Event::PointerMoved(pos));
+                    h.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
                 }
                 1 => {
                     let Some(mut pg) = h.pen_gesture else {
@@ -1472,29 +1468,22 @@ pub unsafe extern "C" fn pdfcraft_ios_pen(handle: *mut c_void, phase: c_int, x: 
                     let last = pg.last;
                     pg.last = (x, y);
                     match pg.mode {
-                        PenMode::CanvasStroke | PenMode::Pointer => {
-                            h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Move, pos, force: force_opt });
-                            h.push(egui::Event::PointerMoved(pos));
-                        }
-                        PenMode::Pending => {
+                        PenMode::Pointer { can_scroll } => {
                             let (sx, sy) = pg.start;
                             let (dx, dy) = (x - sx, y - sy);
-                            if dx * dx + dy * dy > 49.0 {
-                                let handle = h.is_drag_handle_cursor();
-                                let overlay = h.over_overlay(sx, sy);
-                                let pointer = handle || (!overlay && dy.abs() <= dx.abs() * 1.2);
-                                let sp = h.pt(sx, sy);
-                                if pointer {
-                                    pg.mode = PenMode::Pointer;
-                                    h.push(egui::Event::PointerMoved(sp));
-                                    h.push(egui::Event::PointerButton { pos: sp, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
-                                    h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Move, pos, force: force_opt });
-                                    h.push(egui::Event::PointerMoved(pos));
-                                } else {
-                                    pg.mode = PenMode::Scroll;
-                                    h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Cancel, pos: sp, force: None });
-                                    h.wheel(dx, dy, m, false);
-                                }
+                            if can_scroll
+                                && dx * dx + dy * dy > 144.0
+                                && dy.abs() > dx.abs() * 1.3
+                                && pg.since.elapsed() >= Duration::from_millis(40)
+                                && h.ctx.dragged_id().is_none()
+                            {
+                                pg.mode = PenMode::Scroll;
+                                h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Cancel, pos, force: None });
+                                h.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
+                                h.wheel(dx, dy, m, false);
+                            } else {
+                                h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Move, pos, force: force_opt });
+                                h.push(egui::Event::PointerMoved(pos));
                             }
                         }
                         PenMode::Scroll => {
@@ -1507,18 +1496,8 @@ pub unsafe extern "C" fn pdfcraft_ios_pen(handle: *mut c_void, phase: c_int, x: 
                     h.pencil_down = false;
                     let pg = h.pen_gesture.take();
                     let tphase = if phase == 2 { egui::TouchPhase::End } else { egui::TouchPhase::Cancel };
-                    match pg.map(|g| (g.mode, g.start)) {
-                        Some((PenMode::Pending, (sx, sy))) => {
-                            if phase == 2 {
-                                let sp = h.pt(sx, sy);
-                                h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::End, pos: sp, force: force_opt });
-                                h.click(sx, sy, egui::PointerButton::Primary, m, false);
-                            } else {
-                                h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Cancel, pos, force: force_opt });
-                                h.post(1, egui::Event::PointerGone);
-                            }
-                        }
-                        Some((PenMode::Scroll, _)) => {
+                    match pg.map(|g| g.mode) {
+                        Some(PenMode::Scroll) => {
                             h.push(egui::Event::PointerGone);
                         }
                         _ => {
