@@ -18,7 +18,13 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
     private var lastAppliedUiScale: Float = 0
     private var pointerInteraction: UIPointerInteraction?
     private var indirectPointerActive = false
+    private var indirectPointerPressed = false
     private var currentCursorIcon: UInt32 = 0
+    private var cursorViewPos: CGPoint?
+    private let cursorLayer = CALayer()
+    private let cursorOutlineLayer = CAShapeLayer()
+    private let cursorFillLayer = CAShapeLayer()
+    private var renderedCursorIcon: UInt32 = UInt32.max
     var wantsKeyboard = false
     private var softKeyboard = false
     private var keyboardDismissed = false
@@ -89,6 +95,7 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         inputAssistantItem.leadingBarButtonGroups = []
         inputAssistantItem.trailingBarButtonGroups = []
         setupRecognizers()
+        setupCursorLayers()
         let pencil = UIPencilInteraction()
         pencil.delegate = self
         addInteraction(pencil)
@@ -271,6 +278,7 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
                 pointerInteraction?.invalidate()
             }
         }
+        updateCursorOverlay()
         let wants = (flags & 2) != 0
         if wants != wantsKeyboard {
             wantsKeyboard = wants
@@ -402,6 +410,77 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         return (tx, ty)
     }
 
+    private func setupCursorLayers() {
+        cursorLayer.zPosition = 999
+        cursorLayer.isHidden = true
+        cursorOutlineLayer.fillColor = nil
+        cursorOutlineLayer.strokeColor = UIColor.white.cgColor
+        cursorOutlineLayer.lineWidth = 2.6
+        cursorOutlineLayer.lineCap = .round
+        cursorOutlineLayer.lineJoin = .round
+        cursorOutlineLayer.shadowColor = UIColor.black.cgColor
+        cursorOutlineLayer.shadowOpacity = 0.45
+        cursorOutlineLayer.shadowRadius = 1.6
+        cursorOutlineLayer.shadowOffset = CGSize(width: 0, height: 0.75)
+
+        cursorFillLayer.fillColor = UIColor(white: 0.08, alpha: 0.96).cgColor
+        cursorFillLayer.strokeColor = nil
+
+        cursorLayer.addSublayer(cursorOutlineLayer)
+        cursorLayer.addSublayer(cursorFillLayer)
+        layer.addSublayer(cursorLayer)
+    }
+
+    private func updateCursorOverlay() {
+        guard let pos = cursorViewPos, currentCursorIcon != 26 else {
+            if !cursorLayer.isHidden {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                cursorLayer.isHidden = true
+                CATransaction.commit()
+            }
+            return
+        }
+
+        let showOverlay: Bool
+        var drawPos = pos
+        if pencilTouch != nil {
+            showOverlay = true
+            drawPos = CGPoint(
+                x: max(12, min(bounds.width - 12, pos.x - 14)),
+                y: max(14, min(bounds.height - 14, pos.y - 22))
+            )
+        } else if pencilHovering {
+            showOverlay = true
+        } else if indirectPointerActive {
+            showOverlay = currentCursorIcon != 0
+        } else {
+            showOverlay = false
+        }
+
+        guard showOverlay, let path = Self.pointerCursorPath(for: currentCursorIcon) else {
+            if !cursorLayer.isHidden {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                cursorLayer.isHidden = true
+                CATransaction.commit()
+            }
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if renderedCursorIcon != currentCursorIcon {
+            renderedCursorIcon = currentCursorIcon
+            let cgPath = path.cgPath
+            cursorOutlineLayer.path = cgPath
+            cursorFillLayer.path = cgPath
+        }
+        cursorLayer.position = drawPos
+        cursorLayer.isHidden = false
+        CATransaction.commit()
+    }
+
     private func setIndirectPointerActive(_ active: Bool) {
         if active {
             let needsEnable = !indirectPointerActive || (pointerInteraction?.isEnabled == false)
@@ -423,6 +502,7 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         switch gr.state {
         case .began, .changed:
             lastHover = p
+            cursorViewPos = p
             if isPencil {
                 pencilHovering = true
                 pencilLastSeen = CACurrentMediaTime()
@@ -438,14 +518,20 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
                 }
                 pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
             }
+            updateCursorOverlay()
         case .ended, .cancelled:
             if pencilHovering {
                 pencilHovering = false
                 pencilLastSeen = CACurrentMediaTime()
+                if pencilTouch == nil {
+                    cursorViewPos = nil
+                }
                 pdfcraft_ios_pen_hover_end(h)
-            } else {
+            } else if !indirectPointerPressed {
+                cursorViewPos = nil
                 pdfcraft_ios_pointer_gone(h)
             }
+            updateCursorOverlay()
         default:
             break
         }
@@ -490,8 +576,10 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         guard let h = handle, gr.state != .ended, gr.state != .cancelled, gr.state != .failed else { return }
         let loc = gr.location(in: self)
         if loc.x.isFinite, loc.y.isFinite, pointerButton == 0, !pencilNear {
+            cursorViewPos = loc
             setIndirectPointerActive(true)
             pdfcraft_ios_pointer_moved(h, Float(loc.x), Float(loc.y))
+            updateCursorOverlay()
         }
         let delta = gr.translation(in: self)
         gr.setTranslation(.zero, in: self)
@@ -686,11 +774,15 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
             let p = t.location(in: self)
             switch t.type {
             case .indirectPointer:
+                indirectPointerPressed = true
+                cursorViewPos = p
                 setIndirectPointerActive(true)
                 pointerButton = (event?.buttonMask.contains(.secondary) == true) ? 1 : 0
                 pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
                 pdfcraft_ios_pointer_button(h, Float(p.x), Float(p.y), pointerButton, 1, mods)
+                updateCursorOverlay()
             case .pencil:
+                cursorViewPos = p
                 setIndirectPointerActive(false)
                 resetTwoFingerNav()
                 directTouches.removeAll()
@@ -700,6 +792,7 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
                 lastConfirmedForce = nil
                 lastHover = p
                 sendPencilTouch(t, phase: 0, mods: mods)
+                updateCursorOverlay()
             default:
                 if pencilNear { continue }
                 if directTouches.isEmpty {
@@ -734,12 +827,15 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
             let p = t.location(in: self)
             switch t.type {
             case .indirectPointer:
+                cursorViewPos = p
                 if !pencilNear {
                     setIndirectPointerActive(true)
                 }
                 pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
+                updateCursorOverlay()
             case .pencil:
                 guard t === pencilTouch else { continue }
+                cursorViewPos = p
                 pencilLastSeen = CACurrentMediaTime()
                 // Forward all 240 Hz coalesced samples cleanly; predicted samples are intentionally not
                 // injected as PointerMoved events so fast ink strokes never commit overshoot tails.
@@ -748,6 +844,7 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
                     sendPencilTouch(s, phase: 1, mods: mods)
                 }
                 _ = event?.predictedTouches(for: t)
+                updateCursorOverlay()
             default:
                 guard directTouches.contains(t) else { continue }
                 if let start = touchStartLocations[ObjectIdentifier(t)] {
@@ -795,14 +892,21 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
             let p = t.location(in: self)
             switch t.type {
             case .indirectPointer:
+                indirectPointerPressed = false
+                cursorViewPos = p
                 pdfcraft_ios_pointer_button(h, Float(p.x), Float(p.y), pointerButton, 0, mods)
                 pointerButton = 0
+                updateCursorOverlay()
             case .pencil:
                 if t === pencilTouch {
                     sendPencilTouch(t, phase: cancelled ? 3 : 2, mods: mods)
                     pencilTouch = nil
                     pencilLastSeen = CACurrentMediaTime()
                     lastConfirmedForce = nil
+                    if !pencilHovering {
+                        cursorViewPos = nil
+                    }
+                    updateCursorOverlay()
                 }
             default:
                 if t === pendingFingerTouch {
@@ -1213,7 +1317,9 @@ extension MetalView: UIPointerInteractionDelegate {
         }
         if let h = handle, pointerButton == 0 {
             let p = request.location
+            cursorViewPos = p
             pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
+            updateCursorOverlay()
         }
         return UIPointerRegion(rect: bounds, identifier: NSNumber(value: currentCursorIcon))
     }
@@ -1226,19 +1332,9 @@ extension MetalView: UIPointerInteractionDelegate {
         case 0:
             // Default: keep the native iPadOS system pointer.
             return nil
-        case 26:
-            return UIPointerStyle.hidden()
-        case 2:
-            // Text I-beam.
-            return UIPointerStyle(shape: .verticalBeam(length: 20), constrainedAxes: [])
-        case 3:
-            // VerticalText horizontal I-beam.
-            return UIPointerStyle(shape: .horizontalBeam(length: 20), constrainedAxes: [])
         default:
-            guard let path = Self.pointerCursorPath(for: currentCursorIcon) else {
-                return nil
-            }
-            return UIPointerStyle(shape: .path(path), constrainedAxes: [])
+            // Hide the blurry translucent system blob while MetalView draws a crisp dual-contrast desktop cursor.
+            return UIPointerStyle.hidden()
         }
     }
 
@@ -1266,6 +1362,41 @@ extension MetalView: UIPointerInteractionDelegate {
 
     private static func pointerCursorPath(for icon: UInt32) -> UIBezierPath? {
         switch icon {
+        case 0:
+            // Default pointer arrow with tip at (0, 0).
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: 0.0, y: 0.0))
+            p.addLine(to: CGPoint(x: 0.0, y: 15.0))
+            p.addLine(to: CGPoint(x: 3.8, y: 11.4))
+            p.addLine(to: CGPoint(x: 6.6, y: 17.0))
+            p.addLine(to: CGPoint(x: 8.8, y: 15.9))
+            p.addLine(to: CGPoint(x: 6.0, y: 10.3))
+            p.addLine(to: CGPoint(x: 10.8, y: 10.3))
+            p.close()
+            return p
+
+        case 2:
+            // Text I-beam.
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: 0, y: -8.5))
+            g.addLine(to: CGPoint(x: 0, y: 8.5))
+            g.move(to: CGPoint(x: -3.5, y: -8.5))
+            g.addLine(to: CGPoint(x: 3.5, y: -8.5))
+            g.move(to: CGPoint(x: -3.5, y: 8.5))
+            g.addLine(to: CGPoint(x: 3.5, y: 8.5))
+            return strokeToFill(g, width: 1.65)
+
+        case 3:
+            // VerticalText horizontal I-beam.
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: -8.5, y: 0))
+            g.addLine(to: CGPoint(x: 8.5, y: 0))
+            g.move(to: CGPoint(x: -8.5, y: -3.5))
+            g.addLine(to: CGPoint(x: -8.5, y: 3.5))
+            g.move(to: CGPoint(x: 8.5, y: -3.5))
+            g.addLine(to: CGPoint(x: 8.5, y: 3.5))
+            return strokeToFill(g, width: 1.65)
+
         case 1:
             // PointingHand: clean raised-index hand silhouette.
             let p = UIBezierPath()

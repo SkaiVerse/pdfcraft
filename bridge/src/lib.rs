@@ -755,6 +755,13 @@ impl IosHost {
             || craft::ui::contract::overlay::any_open(&self.ctx, craft::ui::contract::overlay::OpenFilter::Keys)
     }
 
+    fn is_selection_handle_at(&self, x: f32, y: f32) -> bool {
+        let p = self.pt(x, y);
+        self.ctx
+            .layer_id_at(p)
+            .is_some_and(|l| l.id == egui::Id::unique("pdfcraft_ios_sel_start") || l.id == egui::Id::unique("pdfcraft_ios_sel_end"))
+    }
+
     fn is_drag_handle_cursor(&self) -> bool {
         use egui::CursorIcon as C;
         matches!(
@@ -841,7 +848,7 @@ impl IosHost {
                     self.gesture = Some(g);
                     return;
                 }
-                let handle = self.is_drag_handle_cursor();
+                let handle = self.is_drag_handle_cursor() || self.is_selection_handle_at(sx, sy);
                 // On canvas or open menus/popups, drag handles stay pointer drags while touch movement scrolls cleanly.
                 // On panels/bars, handles or horizontal slider drags stay pointer drags (adaptive falls back to scroll).
                 let pointer = handle || (!g.on_canvas && !overlay && dy.abs() <= dx.abs() * 1.2);
@@ -911,6 +918,9 @@ impl IosHost {
     }
 
     fn long_press(&mut self, x: f32, y: f32) {
+        if self.is_selection_handle_at(x, y) {
+            return;
+        }
         if let Some(mut g) = self.gesture {
             if g.consumed {
                 return;
