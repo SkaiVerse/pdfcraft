@@ -134,11 +134,7 @@ unsafe fn str_from_c(ptr: *const c_char) -> Option<String> {
 }
 
 unsafe fn bytes_from(data: *const u8, len: usize) -> Vec<u8> {
-    if data.is_null() || len == 0 {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
-    }
+    if data.is_null() || len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(data, len) }.to_vec() }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -147,20 +143,38 @@ unsafe fn bytes_from(data: *const u8, len: usize) -> Vec<u8> {
 
 fn to_mods(m: u32) -> egui::Modifiers {
     let cmd = m & 8 != 0;
-    egui::Modifiers {
-        alt: m & 4 != 0,
-        ctrl: m & 2 != 0,
-        shift: m & 1 != 0,
-        mac_cmd: cmd,
-        command: cmd,
-    }
+    egui::Modifiers { alt: m & 4 != 0, ctrl: m & 2 != 0, shift: m & 1 != 0, mac_cmd: cmd, command: cmd }
 }
 
 fn hid_to_key(hid: u32) -> Option<egui::Key> {
     use egui::Key;
     const LETTERS: [Key; 26] = [
-        Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L, Key::M,
-        Key::N, Key::O, Key::P, Key::Q, Key::R, Key::S, Key::T, Key::U, Key::V, Key::W, Key::X, Key::Y, Key::Z,
+        Key::A,
+        Key::B,
+        Key::C,
+        Key::D,
+        Key::E,
+        Key::F,
+        Key::G,
+        Key::H,
+        Key::I,
+        Key::J,
+        Key::K,
+        Key::L,
+        Key::M,
+        Key::N,
+        Key::O,
+        Key::P,
+        Key::Q,
+        Key::R,
+        Key::S,
+        Key::T,
+        Key::U,
+        Key::V,
+        Key::W,
+        Key::X,
+        Key::Y,
+        Key::Z,
     ];
     const DIGITS: [Key; 9] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
     const FKEYS: [Key; 12] = [Key::F1, Key::F2, Key::F3, Key::F4, Key::F5, Key::F6, Key::F7, Key::F8, Key::F9, Key::F10, Key::F11, Key::F12];
@@ -247,11 +261,7 @@ struct IosFiles {
 
 impl IosFiles {
     fn new(wake: Wake, cb: PdfCraftCallbacks) -> Self {
-        Self {
-            state: Mutex::new(FilesState::default()),
-            wake,
-            cb,
-        }
+        Self { state: Mutex::new(FilesState::default()), wake, cb }
     }
 
     fn push_file(&self, name: String, bytes: Vec<u8>) {
@@ -296,11 +306,10 @@ impl IosFiles {
 }
 
 fn looks_like_image_pick(request: &PickRequest) -> bool {
-    request.filters.iter().any(|f| {
-        f.extensions
-            .iter()
-            .any(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "heic" | "webp" | "tif" | "tiff" | "gif" | "bmp"))
-    })
+    request
+        .filters
+        .iter()
+        .any(|f| f.extensions.iter().any(|e| matches!(e.as_str(), "png" | "jpg" | "jpeg" | "heic" | "webp" | "tif" | "tiff" | "gif" | "bmp")))
 }
 
 impl Files for IosFiles {
@@ -416,9 +425,7 @@ impl Files for IosFiles {
         if path.exists() {
             return true;
         }
-        recents_dir()
-            .and_then(|dir| path.file_name().map(|name| dir.join(name).exists()))
-            .unwrap_or(false)
+        recents_dir().and_then(|dir| path.file_name().map(|name| dir.join(name).exists())).unwrap_or(false)
     }
 
     fn last_folder(&self, _purpose: &str) -> Option<PathBuf> {
@@ -492,6 +499,21 @@ struct Gesture {
     mods: egui::Modifiers,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PenMode {
+    Pending,
+    CanvasStroke,
+    Pointer,
+    Scroll,
+}
+
+#[derive(Clone, Copy)]
+struct PenGesture {
+    start: (f32, f32),
+    last: (f32, f32),
+    mode: PenMode,
+}
+
 struct IosHost {
     app: PdfCraftApp,
     frame: eframe::Frame,
@@ -506,6 +528,7 @@ struct IosHost {
     modifiers: egui::Modifiers,
     cursor: egui::CursorIcon,
     gesture: Option<Gesture>,
+    pen_gesture: Option<PenGesture>,
     finger_active: bool,
     pencil_down: bool,
     pencil_tilt: (f32, f32),
@@ -537,8 +560,7 @@ impl IosHost {
         let instance = wgpu::Instance::default();
         #[cfg(any(target_os = "ios", target_os = "macos"))]
         let surface: wgpu::Surface<'static> =
-            unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer)) }
-                .map_err(|e| format!("surface: {e}"))?;
+            unsafe { instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer)) }.map_err(|e| format!("surface: {e}"))?;
         #[cfg(not(any(target_os = "ios", target_os = "macos")))]
         let surface: wgpu::Surface<'static> = {
             let _ = (layer, width, height, scale, cb, &instance);
@@ -564,9 +586,8 @@ impl IosHost {
 
         let caps = surface.get_capabilities(&adapter);
         let format = egui_wgpu::preferred_framebuffer_format(&caps.formats).map_err(|e| format!("format: {e}"))?;
-        let mut config = surface
-            .get_default_config(&adapter, width.max(1), height.max(1))
-            .ok_or_else(|| "this surface is not supported".to_string())?;
+        let mut config =
+            surface.get_default_config(&adapter, width.max(1), height.max(1)).ok_or_else(|| "this surface is not supported".to_string())?;
         config.format = format;
         config.view_formats = vec![format];
         config.present_mode = wgpu::PresentMode::AutoVsync;
@@ -610,9 +631,7 @@ impl IosHost {
             use craft::window::system::SystemWindows;
             let system_ctx = ctx.clone();
             let system = craft::ui::runtime::env::SystemReader::start(move || system_ctx.request_repaint());
-            let spec = InstallSpec::new(ShellInfo::default(), Arc::new(SystemWindows))
-                .system(system)
-                .app_id("ai.storyteller.pdfcraft");
+            let spec = InstallSpec::new(ShellInfo::default(), Arc::new(SystemWindows)).system(system).app_id("ai.storyteller.pdfcraft");
             craft::ui::shell::embed::install(&ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
                 .map(drop)
                 .map_err(|e| format!("install runtime: {e}"))?;
@@ -686,6 +705,7 @@ impl IosHost {
             modifiers: egui::Modifiers::NONE,
             cursor: egui::CursorIcon::Default,
             gesture: None,
+            pen_gesture: None,
             finger_active: false,
             pencil_down: false,
             pencil_tilt: (0.0, 0.0),
@@ -724,16 +744,16 @@ impl IosHost {
 
     fn on_canvas(&self, x: f32, y: f32) -> bool {
         let p = self.pt(x, y);
-        let Some(rect) = self
-            .app
-            .active
-            .and_then(|i| self.app.views.get(i))
-            .and_then(|v| v.canvas_view())
-            .map(|cv| cv.rect)
-        else {
+        let Some(rect) = self.app.active.and_then(|i| self.app.views.get(i)).and_then(|v| v.canvas_view()).map(|cv| cv.rect) else {
             return false;
         };
         rect.contains(p) && self.ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)
+    }
+
+    fn over_overlay(&self, x: f32, y: f32) -> bool {
+        let p = self.pt(x, y);
+        self.ctx.layer_id_at(p).is_some_and(|l| l.order != egui::Order::Background)
+            || craft::ui::contract::overlay::any_open(&self.ctx, craft::ui::contract::overlay::OpenFilter::Keys)
     }
 
     fn is_drag_handle_cursor(&self) -> bool {
@@ -765,21 +785,8 @@ impl IosHost {
         let pos = self.pt(x, y);
         self.set_mods(mods);
         self.push(egui::Event::PointerMoved(pos));
-        self.push(egui::Event::PointerButton {
-            pos,
-            button,
-            pressed: true,
-            modifiers: mods,
-        });
-        self.post(
-            1,
-            egui::Event::PointerButton {
-                pos,
-                button,
-                pressed: false,
-                modifiers: mods,
-            },
-        );
+        self.push(egui::Event::PointerButton { pos, button, pressed: true, modifiers: mods });
+        self.post(1, egui::Event::PointerButton { pos, button, pressed: false, modifiers: mods });
         if !keep_pointer {
             self.post(2, egui::Event::PointerGone);
         }
@@ -829,19 +836,16 @@ impl IosHost {
             GMode::Pending => {
                 let (sx, sy) = g.start;
                 let (dx, dy) = (x - sx, y - sy);
-                let slop2 = if g.on_canvas { 64.0 } else { 144.0 };
+                let overlay = self.over_overlay(sx, sy);
+                let slop2 = if g.on_canvas || overlay { 49.0 } else { 144.0 };
                 if dx * dx + dy * dy <= slop2 {
                     self.gesture = Some(g);
                     return;
                 }
                 let handle = self.is_drag_handle_cursor();
-                // On canvas, drag handles stay pointer drags while general 1-finger movement scrolls cleanly.
+                // On canvas or open menus/popups, drag handles stay pointer drags while touch movement scrolls cleanly.
                 // On panels/bars, handles or horizontal slider drags stay pointer drags (adaptive falls back to scroll).
-                let pointer = if g.on_canvas {
-                    handle
-                } else {
-                    handle || dy.abs() <= dx.abs() * 1.2
-                };
+                let pointer = handle || (!g.on_canvas && !overlay && dy.abs() <= dx.abs() * 1.2);
                 if pointer {
                     g.mode = GMode::Pointer;
                     g.since = Instant::now();
@@ -849,17 +853,16 @@ impl IosHost {
                     let sp = self.pt(sx, sy);
                     let cp = self.pt(x, y);
                     self.push(egui::Event::PointerMoved(sp));
-                    self.push(egui::Event::PointerButton {
-                        pos: sp,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: g.mods,
-                    });
+                    self.push(egui::Event::PointerButton { pos: sp, button: egui::PointerButton::Primary, pressed: true, modifiers: g.mods });
                     self.push(egui::Event::PointerMoved(cp));
                 } else {
                     g.mode = if g.on_canvas { GMode::Pan } else { GMode::Scroll };
-                    let cp = self.pt(x, y);
-                    self.push(egui::Event::PointerMoved(cp));
+                    // Keep hover anchored inside the scrollable menu/panel so wheel routing never drifts off-target
+                    // and hovering over submenu rows doesn't trigger submenus while scrolling.
+                    if g.mode == GMode::Pan {
+                        let cp = self.pt(x, y);
+                        self.push(egui::Event::PointerMoved(cp));
+                    }
                     self.wheel(dx, dy, g.mods, false);
                 }
             }
@@ -867,9 +870,12 @@ impl IosHost {
                 let cp = self.pt(x, y);
                 self.push(egui::Event::PointerMoved(cp));
             }
-            GMode::Scroll | GMode::Pan => {
+            GMode::Pan => {
                 let cp = self.pt(x, y);
                 self.push(egui::Event::PointerMoved(cp));
+                self.wheel(x - last.0, y - last.1, g.mods, false);
+            }
+            GMode::Scroll => {
                 self.wheel(x - last.0, y - last.1, g.mods, false);
             }
         }
@@ -883,12 +889,7 @@ impl IosHost {
         if cancelled {
             if g.mode == GMode::Pointer {
                 let pos = self.pt(x, y);
-                self.push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: g.mods,
-                });
+                self.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: g.mods });
             }
             self.post(1, egui::Event::PointerGone);
             return;
@@ -901,12 +902,7 @@ impl IosHost {
             }
             GMode::Pointer => {
                 let pos = self.pt(x, y);
-                self.push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: g.mods,
-                });
+                self.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: g.mods });
                 self.post(1, egui::Event::PointerGone);
             }
             GMode::Scroll | GMode::Pan => {
@@ -922,12 +918,7 @@ impl IosHost {
             }
             if g.mode == GMode::Pointer {
                 let pos = self.pt(g.last.0, g.last.1);
-                self.push(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    modifiers: g.mods,
-                });
+                self.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: g.mods });
             }
             g.consumed = true;
             g.mode = GMode::Pending;
@@ -1000,17 +991,16 @@ impl IosHost {
             self.wake();
         }
         let ppp = self.scale * self.ctx.zoom_factor().max(0.1);
-        let rect = egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(self.config.width as f32 / ppp, self.config.height as f32 / ppp),
-        );
-        let mut raw = egui::RawInput::default();
-        raw.time = Some(self.start.elapsed().as_secs_f64());
-        raw.screen_rect = Some(rect);
-        raw.focused = self.focused;
-        raw.system_theme = Some(if self.dark { egui::Theme::Dark } else { egui::Theme::Light });
-        raw.max_texture_side = Some(self.rs.device.limits().max_texture_dimension_2d as usize);
-        raw.events = std::mem::take(&mut self.events);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(self.config.width as f32 / ppp, self.config.height as f32 / ppp));
+        let mut raw = egui::RawInput {
+            time: Some(self.start.elapsed().as_secs_f64()),
+            screen_rect: Some(rect),
+            focused: self.focused,
+            system_theme: Some(if self.dark { egui::Theme::Dark } else { egui::Theme::Light }),
+            max_texture_side: Some(self.rs.device.limits().max_texture_dimension_2d as usize),
+            events: std::mem::take(&mut self.events),
+            ..Default::default()
+        };
         if let Some(vp) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
             vp.native_pixels_per_point = Some(self.scale);
             vp.inner_rect = Some(rect);
@@ -1042,12 +1032,7 @@ impl IosHost {
             && ctx.dragged_id().is_none()
         {
             let pos = self.pt(g.last.0, g.last.1);
-            self.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: g.mods,
-            });
+            self.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: g.mods });
             g.mode = GMode::Scroll;
             g.adaptive = false;
             self.gesture = Some(g);
@@ -1063,10 +1048,7 @@ impl IosHost {
 
         let ppp_out = full.pixels_per_point;
         let shapes = std::mem::take(&mut full.shapes);
-        let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [self.config.width, self.config.height],
-            pixels_per_point: ppp_out,
-        };
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [self.config.width, self.config.height], pixels_per_point: ppp_out };
         let prims = ctx.tessellate(shapes, ppp_out);
 
         let rs = self.rs.clone();
@@ -1229,10 +1211,50 @@ pub unsafe extern "C" fn pdfcraft_ios_set_ui_scale(handle: *mut c_void, scale: f
         if let Some(h) = unsafe { host(handle) }
             && scale.is_finite()
         {
-            h.ctx.set_zoom_factor(scale.clamp(0.75, 1.75));
+            let clamped = scale.clamp(0.75, 1.75);
+            h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("pdfcraft_ios_ui_scale"), clamped));
+            h.ctx.set_zoom_factor(clamped);
             h.wake();
         }
     });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pdfcraft_ios_cursor_icon(handle: *mut c_void) -> u32 {
+    guard(0, || {
+        let Some(h) = (unsafe { host(handle) }) else {
+            return 0;
+        };
+        match h.cursor {
+            egui::CursorIcon::Default => 0,
+            egui::CursorIcon::PointingHand => 1,
+            egui::CursorIcon::Text => 2,
+            egui::CursorIcon::VerticalText => 3,
+            egui::CursorIcon::Crosshair => 4,
+            egui::CursorIcon::Grab => 5,
+            egui::CursorIcon::Grabbing => 6,
+            egui::CursorIcon::Move => 7,
+            egui::CursorIcon::AllScroll => 8,
+            egui::CursorIcon::ResizeHorizontal | egui::CursorIcon::ResizeEast | egui::CursorIcon::ResizeWest => 9,
+            egui::CursorIcon::ResizeVertical | egui::CursorIcon::ResizeNorth | egui::CursorIcon::ResizeSouth => 10,
+            egui::CursorIcon::ResizeNwSe | egui::CursorIcon::ResizeNorthWest | egui::CursorIcon::ResizeSouthEast => 11,
+            egui::CursorIcon::ResizeNeSw | egui::CursorIcon::ResizeNorthEast | egui::CursorIcon::ResizeSouthWest => 12,
+            egui::CursorIcon::ResizeColumn => 13,
+            egui::CursorIcon::ResizeRow => 14,
+            egui::CursorIcon::ZoomIn => 15,
+            egui::CursorIcon::ZoomOut => 16,
+            egui::CursorIcon::NotAllowed => 17,
+            egui::CursorIcon::NoDrop => 18,
+            egui::CursorIcon::Copy => 19,
+            egui::CursorIcon::Alias => 20,
+            egui::CursorIcon::Wait => 21,
+            egui::CursorIcon::Progress => 22,
+            egui::CursorIcon::Help => 23,
+            egui::CursorIcon::ContextMenu => 24,
+            egui::CursorIcon::Cell => 25,
+            egui::CursorIcon::None => 26,
+        }
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -1315,12 +1337,7 @@ pub unsafe extern "C" fn pdfcraft_ios_pointer_button(handle: *mut c_void, x: f32
                 _ => egui::PointerButton::Primary,
             };
             h.push(egui::Event::PointerMoved(pos));
-            h.push(egui::Event::PointerButton {
-                pos,
-                button: btn,
-                pressed: pressed != 0,
-                modifiers: m,
-            });
+            h.push(egui::Event::PointerButton { pos, button: btn, pressed: pressed != 0, modifiers: m });
         }
     });
 }
@@ -1420,17 +1437,7 @@ fn quick_tool_command(tool: QuickTool) -> Option<&'static str> {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pdfcraft_ios_pen(
-    handle: *mut c_void,
-    phase: c_int,
-    x: f32,
-    y: f32,
-    force: f32,
-    tx: f32,
-    ty: f32,
-    roll: f32,
-    mods: u32,
-) {
+pub unsafe extern "C" fn pdfcraft_ios_pen(handle: *mut c_void, phase: c_int, x: f32, y: f32, force: f32, tx: f32, ty: f32, roll: f32, mods: u32) {
     guard((), || {
         if let Some(h) = unsafe { host(handle) } {
             let m = to_mods(mods);
@@ -1444,48 +1451,82 @@ pub unsafe extern "C" fn pdfcraft_ios_pen(
             match phase {
                 0 => {
                     h.pencil_down = true;
-                    h.push(egui::Event::Touch {
-                        device_id,
-                        id,
-                        phase: egui::TouchPhase::Start,
-                        pos,
-                        force: force_opt,
-                    });
-                    h.push(egui::Event::PointerMoved(pos));
-                    h.push(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: m,
-                    });
+                    let on_canvas = h.on_canvas(x, y);
+                    if on_canvas {
+                        h.pen_gesture = Some(PenGesture { start: (x, y), last: (x, y), mode: PenMode::CanvasStroke });
+                        h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Start, pos, force: force_opt });
+                        h.push(egui::Event::PointerMoved(pos));
+                        h.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
+                    } else {
+                        h.pen_gesture = Some(PenGesture { start: (x, y), last: (x, y), mode: PenMode::Pending });
+                        h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Start, pos, force: force_opt });
+                        h.push(egui::Event::PointerMoved(pos));
+                    }
                 }
                 1 => {
-                    h.push(egui::Event::Touch {
-                        device_id,
-                        id,
-                        phase: egui::TouchPhase::Move,
-                        pos,
-                        force: force_opt,
-                    });
-                    h.push(egui::Event::PointerMoved(pos));
+                    let Some(mut pg) = h.pen_gesture else {
+                        h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Move, pos, force: force_opt });
+                        h.push(egui::Event::PointerMoved(pos));
+                        return;
+                    };
+                    let last = pg.last;
+                    pg.last = (x, y);
+                    match pg.mode {
+                        PenMode::CanvasStroke | PenMode::Pointer => {
+                            h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Move, pos, force: force_opt });
+                            h.push(egui::Event::PointerMoved(pos));
+                        }
+                        PenMode::Pending => {
+                            let (sx, sy) = pg.start;
+                            let (dx, dy) = (x - sx, y - sy);
+                            if dx * dx + dy * dy > 49.0 {
+                                let handle = h.is_drag_handle_cursor();
+                                let overlay = h.over_overlay(sx, sy);
+                                let pointer = handle || (!overlay && dy.abs() <= dx.abs() * 1.2);
+                                let sp = h.pt(sx, sy);
+                                if pointer {
+                                    pg.mode = PenMode::Pointer;
+                                    h.push(egui::Event::PointerMoved(sp));
+                                    h.push(egui::Event::PointerButton { pos: sp, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
+                                    h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Move, pos, force: force_opt });
+                                    h.push(egui::Event::PointerMoved(pos));
+                                } else {
+                                    pg.mode = PenMode::Scroll;
+                                    h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Cancel, pos: sp, force: None });
+                                    h.wheel(dx, dy, m, false);
+                                }
+                            }
+                        }
+                        PenMode::Scroll => {
+                            h.wheel(x - last.0, y - last.1, m, false);
+                        }
+                    }
+                    h.pen_gesture = Some(pg);
                 }
                 _ => {
                     h.pencil_down = false;
+                    let pg = h.pen_gesture.take();
                     let tphase = if phase == 2 { egui::TouchPhase::End } else { egui::TouchPhase::Cancel };
-                    h.push(egui::Event::Touch {
-                        device_id,
-                        id,
-                        phase: tphase,
-                        pos,
-                        force: force_opt,
-                    });
-                    h.push(egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: m,
-                    });
-                    h.post(1, egui::Event::PointerGone);
+                    match pg.map(|g| (g.mode, g.start)) {
+                        Some((PenMode::Pending, (sx, sy))) => {
+                            if phase == 2 {
+                                let sp = h.pt(sx, sy);
+                                h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::End, pos: sp, force: force_opt });
+                                h.click(sx, sy, egui::PointerButton::Primary, m, false);
+                            } else {
+                                h.push(egui::Event::Touch { device_id, id, phase: egui::TouchPhase::Cancel, pos, force: force_opt });
+                                h.post(1, egui::Event::PointerGone);
+                            }
+                        }
+                        Some((PenMode::Scroll, _)) => {
+                            h.push(egui::Event::PointerGone);
+                        }
+                        _ => {
+                            h.push(egui::Event::Touch { device_id, id, phase: tphase, pos, force: force_opt });
+                            h.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
+                            h.post(1, egui::Event::PointerGone);
+                        }
+                    }
                 }
             }
         }
@@ -1561,16 +1602,7 @@ pub unsafe extern "C" fn pdfcraft_ios_toggle_eraser(handle: *mut c_void) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pdfcraft_ios_touch(
-    handle: *mut c_void,
-    kind: c_int,
-    touch_id: u64,
-    phase: c_int,
-    x: f32,
-    y: f32,
-    force: f32,
-    mods: u32,
-) {
+pub unsafe extern "C" fn pdfcraft_ios_touch(handle: *mut c_void, kind: c_int, touch_id: u64, phase: c_int, x: f32, y: f32, force: f32, mods: u32) {
     guard((), || {
         if let Some(h) = unsafe { host(handle) } {
             let m = to_mods(mods);
@@ -1584,13 +1616,7 @@ pub unsafe extern "C" fn pdfcraft_ios_touch(
                 2 => egui::TouchPhase::End,
                 _ => egui::TouchPhase::Cancel,
             };
-            h.push(egui::Event::Touch {
-                device_id,
-                id,
-                phase: tphase,
-                pos,
-                force: force.is_finite().then_some(force),
-            });
+            h.push(egui::Event::Touch { device_id, id, phase: tphase, pos, force: force.is_finite().then_some(force) });
         }
     });
 }
@@ -1611,13 +1637,7 @@ pub unsafe extern "C" fn pdfcraft_ios_key(handle: *mut c_void, hid: u32, pressed
             let m = to_mods(mods);
             h.set_mods(m);
             if let Some(key) = hid_to_key(hid) {
-                h.push(egui::Event::Key {
-                    key,
-                    physical_key: Some(key),
-                    pressed: pressed != 0,
-                    repeat: repeat != 0,
-                    modifiers: m,
-                });
+                h.push(egui::Event::Key { key, physical_key: Some(key), pressed: pressed != 0, repeat: repeat != 0, modifiers: m });
             }
         }
     });

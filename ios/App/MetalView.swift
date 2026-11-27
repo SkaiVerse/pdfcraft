@@ -16,6 +16,8 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
     private var startFailed = false
     private var link: CADisplayLink?
     private var lastAppliedUiScale: Float = 0
+    private var pointerInteraction: UIPointerInteraction?
+    private var currentCursorIcon: UInt32 = 0
     var wantsKeyboard = false
     private var softKeyboard = false
     private var keyboardDismissed = false
@@ -224,12 +226,19 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
 
     private func adaptiveUIScale() -> Float {
         let width = bounds.width
+        let height = bounds.height
+        let minDim = min(width, height)
         if width < 500 {
-            return 0.90 // iPhone compact / Slide Over
-        } else if width < 760 {
-            return 1.00 // iPad Split View compact or landscape iPhone
+            // Keep at least ~480 logical egui points across narrow portrait phones and Slide Over.
+            return max(0.80, min(0.92, Float(width / 480.0)))
+        } else if traitCollection.userInterfaceIdiom == .phone {
+            // Landscape iPhone: compact vertical height needs breathing room for tall menus.
+            return 0.94
+        } else if width < 740 {
+            return 1.02 // iPad Split View compact
         } else if traitCollection.userInterfaceIdiom == .pad {
-            return 1.08 // Full / Stage Manager iPad touch hit comfort
+            // Match desktop relative proportions scaled to Affinity-grade touch targets on 11"+ iPads.
+            return minDim >= 800 ? 1.22 : 1.14
         }
         return 1.00
     }
@@ -254,6 +263,11 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         pruneTouches()
         updateKeyRepeat()
         let flags = pdfcraft_ios_frame(h)
+        let cursor = pdfcraft_ios_cursor_icon(h)
+        if cursor != currentCursorIcon {
+            currentCursorIcon = cursor
+            pointerInteraction?.invalidate()
+        }
         let wants = (flags & 2) != 0
         if wants != wantsKeyboard {
             wantsKeyboard = wants
@@ -334,6 +348,10 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
         hover.delegate = self
         addGestureRecognizer(hover)
+
+        let pointer = UIPointerInteraction(delegate: self)
+        addInteraction(pointer)
+        pointerInteraction = pointer
 
         let wheel = UIPanGestureRecognizer(target: self, action: #selector(handleScrollPan(_:)))
         wheel.allowedScrollTypesMask = .all
@@ -448,6 +466,10 @@ final class MetalView: UIView, UIKeyInput, UIGestureRecognizerDelegate, UIPencil
 
     @objc private func handleScrollPan(_ gr: UIPanGestureRecognizer) {
         guard let h = handle, gr.state != .ended, gr.state != .cancelled, gr.state != .failed else { return }
+        let loc = gr.location(in: self)
+        if loc.x.isFinite, loc.y.isFinite, pointerButton == 0, !pencilNear {
+            pdfcraft_ios_pointer_moved(h, Float(loc.x), Float(loc.y))
+        }
         let delta = gr.translation(in: self)
         gr.setTranslation(.zero, in: self)
         if abs(delta.x) > 0.01 || abs(delta.y) > 0.01 {
@@ -1146,6 +1168,248 @@ final class SqueezePaletteView: UIView {
         let p = g.location(in: self)
         if !arcPath.contains(p) {
             dismiss()
+        }
+    }
+}
+
+// MARK: - Pointer Cursor Icons (Desktop Parity)
+
+extension MetalView: UIPointerInteractionDelegate {
+    func pointerInteraction(
+        _ interaction: UIPointerInteraction,
+        regionFor request: UIPointerRegionRequest,
+        defaultRegion: UIPointerRegion
+    ) -> UIPointerRegion? {
+        if let h = handle, pointerButton == 0, !pencilNear {
+            let p = request.location
+            pdfcraft_ios_pointer_moved(h, Float(p.x), Float(p.y))
+        }
+        return UIPointerRegion(rect: bounds, identifier: NSNumber(value: currentCursorIcon))
+    }
+
+    func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
+        switch currentCursorIcon {
+        case 0:
+            // Default: keep the native iPadOS system pointer.
+            return nil
+        case 26:
+            return UIPointerStyle.hidden()
+        case 2:
+            // Text I-beam.
+            return UIPointerStyle(shape: .verticalBeam(length: 20), constrainedAxes: [])
+        case 3:
+            // VerticalText horizontal I-beam.
+            return UIPointerStyle(shape: .horizontalBeam(length: 20), constrainedAxes: [])
+        default:
+            guard let path = Self.pointerCursorPath(for: currentCursorIcon) else {
+                return nil
+            }
+            return UIPointerStyle(shape: .path(path), constrainedAxes: [])
+        }
+    }
+
+    private static func strokeToFill(_ stroke: CGMutablePath, width: CGFloat = 1.75) -> UIBezierPath {
+        let filled = stroke.copy(
+            strokingWithWidth: width,
+            lineCap: .round,
+            lineJoin: .round,
+            miterLimit: 4.0
+        )
+        return UIBezierPath(cgPath: filled)
+    }
+
+    private static func addArrowHead(_ path: CGMutablePath, tip: CGPoint, dir: CGVector, len: CGFloat = 4.2, spread: CGFloat = 3.2) {
+        let mag = hypot(dir.dx, dir.dy)
+        guard mag > 0.001 else { return }
+        let ux = dir.dx / mag
+        let uy = dir.dy / mag
+        let px = -uy
+        let py = ux
+        path.move(to: CGPoint(x: tip.x - ux * len + px * spread, y: tip.y - uy * len + py * spread))
+        path.addLine(to: tip)
+        path.addLine(to: CGPoint(x: tip.x - ux * len - px * spread, y: tip.y - uy * len - py * spread))
+    }
+
+    private static func pointerCursorPath(for icon: UInt32) -> UIBezierPath? {
+        switch icon {
+        case 1:
+            // PointingHand: clean raised-index hand silhouette.
+            let p = UIBezierPath()
+            p.move(to: CGPoint(x: -2.0, y: -9.5))
+            p.addLine(to: CGPoint(x: -2.0, y: -1.0))
+            p.addLine(to: CGPoint(x: 0.2, y: -1.0))
+            p.addLine(to: CGPoint(x: 0.2, y: -2.2))
+            p.addLine(to: CGPoint(x: 2.5, y: -2.2))
+            p.addLine(to: CGPoint(x: 2.5, y: -1.4))
+            p.addLine(to: CGPoint(x: 4.8, y: -1.4))
+            p.addLine(to: CGPoint(x: 4.8, y: -0.2))
+            p.addLine(to: CGPoint(x: 6.8, y: 0.4))
+            p.addLine(to: CGPoint(x: 6.8, y: 6.0))
+            p.addCurve(to: CGPoint(x: 2.0, y: 9.5), controlPoint1: CGPoint(x: 6.8, y: 8.4), controlPoint2: CGPoint(x: 4.6, y: 9.5))
+            p.addLine(to: CGPoint(x: -2.8, y: 9.5))
+            p.addLine(to: CGPoint(x: -7.5, y: 3.4))
+            p.addLine(to: CGPoint(x: -6.0, y: 1.8))
+            p.addLine(to: CGPoint(x: -4.2, y: 3.2))
+            p.addLine(to: CGPoint(x: -4.2, y: -9.5))
+            p.addCurve(to: CGPoint(x: -2.0, y: -9.5), controlPoint1: CGPoint(x: -4.2, y: -10.8), controlPoint2: CGPoint(x: -2.0, y: -10.8))
+            p.close()
+            // Shift so the index fingertip aligns with the click hotspot (0, 0).
+            p.apply(CGAffineTransform(translationX: 3.1, y: 9.5))
+            return p
+
+        case 4:
+            // Crosshair.
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: -9, y: 0))
+            g.addLine(to: CGPoint(x: 9, y: 0))
+            g.move(to: CGPoint(x: 0, y: -9))
+            g.addLine(to: CGPoint(x: 0, y: 9))
+            return strokeToFill(g, width: 1.65)
+
+        case 5:
+            // Grab (open hand).
+            let g = CGMutablePath()
+            // Four fingers + thumb fan into palm.
+            g.move(to: CGPoint(x: -4.8, y: 1.0))
+            g.addLine(to: CGPoint(x: -5.4, y: -5.5))
+            g.move(to: CGPoint(x: -1.8, y: 0.0))
+            g.addLine(to: CGPoint(x: -2.0, y: -8.2))
+            g.move(to: CGPoint(x: 1.6, y: 0.0))
+            g.addLine(to: CGPoint(x: 1.8, y: -8.0))
+            g.move(to: CGPoint(x: 4.8, y: 1.2))
+            g.addLine(to: CGPoint(x: 5.5, y: -5.2))
+            g.move(to: CGPoint(x: -4.5, y: 4.5))
+            g.addLine(to: CGPoint(x: -8.2, y: 0.5))
+            g.addRoundedRect(in: CGRect(x: -5.2, y: 0.2, width: 10.4, height: 7.5), cornerWidth: 3.6, cornerHeight: 3.6)
+            return strokeToFill(g, width: 2.0)
+
+        case 6:
+            // Grabbing (closed fist).
+            let g = CGMutablePath()
+            g.addRoundedRect(in: CGRect(x: -5.6, y: -3.2, width: 11.2, height: 8.8), cornerWidth: 3.8, cornerHeight: 3.8)
+            g.move(to: CGPoint(x: -2.6, y: -3.2))
+            g.addLine(to: CGPoint(x: -2.6, y: 0.8))
+            g.move(to: CGPoint(x: 0.2, y: -3.2))
+            g.addLine(to: CGPoint(x: 0.2, y: 0.8))
+            g.move(to: CGPoint(x: 3.0, y: -3.2))
+            g.addLine(to: CGPoint(x: 3.0, y: 0.8))
+            return strokeToFill(g, width: 2.0)
+
+        case 7, 8:
+            // Move / AllScroll (4-way arrows).
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: -9, y: 0))
+            g.addLine(to: CGPoint(x: 9, y: 0))
+            g.move(to: CGPoint(x: 0, y: -9))
+            g.addLine(to: CGPoint(x: 0, y: 9))
+            addArrowHead(g, tip: CGPoint(x: -9, y: 0), dir: CGVector(dx: -1, dy: 0), len: 3.4, spread: 2.6)
+            addArrowHead(g, tip: CGPoint(x: 9, y: 0), dir: CGVector(dx: 1, dy: 0), len: 3.4, spread: 2.6)
+            addArrowHead(g, tip: CGPoint(x: 0, y: -9), dir: CGVector(dx: 0, dy: -1), len: 3.4, spread: 2.6)
+            addArrowHead(g, tip: CGPoint(x: 0, y: 9), dir: CGVector(dx: 0, dy: 1), len: 3.4, spread: 2.6)
+            return strokeToFill(g, width: 1.75)
+
+        case 9, 13:
+            // ResizeHorizontal / ResizeColumn.
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: -9, y: 0))
+            g.addLine(to: CGPoint(x: 9, y: 0))
+            addArrowHead(g, tip: CGPoint(x: -9, y: 0), dir: CGVector(dx: -1, dy: 0))
+            addArrowHead(g, tip: CGPoint(x: 9, y: 0), dir: CGVector(dx: 1, dy: 0))
+            if icon == 13 {
+                g.move(to: CGPoint(x: 0, y: -6))
+                g.addLine(to: CGPoint(x: 0, y: 6))
+            }
+            return strokeToFill(g, width: 1.8)
+
+        case 10, 14:
+            // ResizeVertical / ResizeRow.
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: 0, y: -9))
+            g.addLine(to: CGPoint(x: 0, y: 9))
+            addArrowHead(g, tip: CGPoint(x: 0, y: -9), dir: CGVector(dx: 0, dy: -1))
+            addArrowHead(g, tip: CGPoint(x: 0, y: 9), dir: CGVector(dx: 0, dy: 1))
+            if icon == 14 {
+                g.move(to: CGPoint(x: -6, y: 0))
+                g.addLine(to: CGPoint(x: 6, y: 0))
+            }
+            return strokeToFill(g, width: 1.8)
+
+        case 11:
+            // ResizeNwSe.
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: -7, y: -7))
+            g.addLine(to: CGPoint(x: 7, y: 7))
+            addArrowHead(g, tip: CGPoint(x: -7, y: -7), dir: CGVector(dx: -1, dy: -1))
+            addArrowHead(g, tip: CGPoint(x: 7, y: 7), dir: CGVector(dx: 1, dy: 1))
+            return strokeToFill(g, width: 1.8)
+
+        case 12:
+            // ResizeNeSw.
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: 7, y: -7))
+            g.addLine(to: CGPoint(x: -7, y: 7))
+            addArrowHead(g, tip: CGPoint(x: 7, y: -7), dir: CGVector(dx: 1, dy: -1))
+            addArrowHead(g, tip: CGPoint(x: -7, y: 7), dir: CGVector(dx: -1, dy: 1))
+            return strokeToFill(g, width: 1.8)
+
+        case 15, 16:
+            // ZoomIn / ZoomOut.
+            let g = CGMutablePath()
+            g.addEllipse(in: CGRect(x: -7.5, y: -7.5, width: 12.0, height: 12.0))
+            g.move(to: CGPoint(x: 3.0, y: 3.0))
+            g.addLine(to: CGPoint(x: 8.5, y: 8.5))
+            g.move(to: CGPoint(x: -4.2, y: -1.5))
+            g.addLine(to: CGPoint(x: 1.2, y: -1.5))
+            if icon == 15 {
+                g.move(to: CGPoint(x: -1.5, y: -4.2))
+                g.addLine(to: CGPoint(x: -1.5, y: 1.2))
+            }
+            return strokeToFill(g, width: 1.75)
+
+        case 17, 18:
+            // NotAllowed / NoDrop.
+            let g = CGMutablePath()
+            g.addEllipse(in: CGRect(x: -8.0, y: -8.0, width: 16.0, height: 16.0))
+            g.move(to: CGPoint(x: -5.4, y: 5.4))
+            g.addLine(to: CGPoint(x: 5.4, y: -5.4))
+            return strokeToFill(g, width: 1.9)
+
+        case 19:
+            // Copy (+).
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: -5, y: 0))
+            g.addLine(to: CGPoint(x: 5, y: 0))
+            g.move(to: CGPoint(x: 0, y: -5))
+            g.addLine(to: CGPoint(x: 0, y: 5))
+            return strokeToFill(g, width: 2.0)
+
+        case 20, 23, 24:
+            // Alias / Help / ContextMenu: small chevron / badge cursor.
+            let g = CGMutablePath()
+            g.addEllipse(in: CGRect(x: -6.5, y: -6.5, width: 13.0, height: 13.0))
+            return strokeToFill(g, width: 1.8)
+
+        case 21, 22:
+            // Wait / Progress.
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: -5.5, y: -7.5))
+            g.addLine(to: CGPoint(x: 5.5, y: -7.5))
+            g.addLine(to: CGPoint(x: -5.5, y: 7.5))
+            g.addLine(to: CGPoint(x: 5.5, y: 7.5))
+            g.closeSubpath()
+            return strokeToFill(g, width: 1.65)
+
+        case 25:
+            // Cell (+ outline).
+            let g = CGMutablePath()
+            g.move(to: CGPoint(x: -8, y: 0))
+            g.addLine(to: CGPoint(x: 8, y: 0))
+            g.move(to: CGPoint(x: 0, y: -8))
+            g.addLine(to: CGPoint(x: 0, y: 8))
+            return strokeToFill(g, width: 3.0)
+
+        default:
+            return nil
         }
     }
 }

@@ -25,6 +25,7 @@ void *pdfcraft_ios_create(void *layer, uint32_t width_px, uint32_t height_px, fl
 void pdfcraft_ios_destroy(void *handle);
 void pdfcraft_ios_resize(void *handle, uint32_t width_px, uint32_t height_px, float scale);
 void pdfcraft_ios_set_ui_scale(void *handle, float scale);
+uint32_t pdfcraft_ios_cursor_icon(void *handle);
 void pdfcraft_ios_set_dark(void *handle, int32_t dark);
 void pdfcraft_ios_set_focused(void *handle, int32_t focused);
 
